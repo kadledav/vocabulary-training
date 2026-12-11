@@ -14,14 +14,34 @@ all-features = true
 # a fix only lands once its release is old enough.
 yanked = "deny"
 ignore = [
-    # `url` 2.5.8: stack overflow in `Url::origin()` on nested `blob:` URLs.
-    # Here `url` comes only from `ureq`, a BUILD dependency of
-    # `sherpa-onnx-sys` (its build script's downloader): it is in no shipped
-    # binary, and no build downloads anything (SHERPA_ONNX_LIB_DIR points at
-    # the checksum-verified libraries), so the function never sees untrusted
-    # input. The fix, `url` 2.5.9, was published 2026-11-20 and may be used
-    # from 2026-12-05 (14-day rule, R-90): update then and remove this entry.
-    { id = "RUSTSEC-2026-0592", reason = "build-only dependency of sherpa-onnx-sys; fixed release is younger than 14 days until 2026-12-05" },
+    # `serde_json` 1.0.154, three advisories fixed in 1.0.156 / 1.0.157
+    # (published 2026-12-06 / 2026-12-07, usable from 2026-12-20 / 12-21
+    # under the 14-day rule, R-90):
+    # - RUSTSEC-2026-0650: parsing a `Value` (needs the `raw_value` feature,
+    #   which axum enables) follows nested "$serde_json::private::RawValue"
+    #   keys past the depth limit and can overflow the stack. Into `Value`
+    #   are parsed only bodies that are authenticated (vocab-server: word
+    #   edits, pastes, connector; a session or the connector token is
+    #   checked before the body is read) or that come from the internal
+    #   network (vocab-tts `POST /v1/speak`, at most 4 KiB, sent by the app
+    #   from typed fields). The public routes (login, setup, at most 2 KiB)
+    #   parse typed structs of strings, which never look at that key.
+    #   Measured with 1.0.154: overflowing a 2 MiB stack needs a body of
+    #   ~54 KB, so no unauthenticated body can reach it.
+    # - RUSTSEC-2026-0649: `RawValue` deserialized from a `Map`; no code
+    #   here deserializes a `RawValue` from a `Map`.
+    # - RUSTSEC-2026-0659: maps with `bool` keys parsed from text; no type
+    #   here has a map with `bool` keys.
+    # Update to >= 1.0.157 from 2026-12-21 and remove these three entries.
+    { id = "RUSTSEC-2026-0649", reason = "no RawValue from a Map here; fixed serde_json 1.0.157 usable from 2026-12-21" },
+    { id = "RUSTSEC-2026-0650", reason = "Value parsed only from authenticated or internal bodies far below the ~54 KB an overflow needs; fixed serde_json 1.0.157 usable from 2026-12-21" },
+    { id = "RUSTSEC-2026-0659", reason = "no map with bool keys here; fixed serde_json 1.0.156 usable from 2026-12-20" },
+    # `pin-project-lite` 0.2.17 was yanked, and so was every release that
+    # axum 0.8.9 accepts (^0.2.7) except 0.2.19, published 2026-12-02. The
+    # code is unchanged for us (a yank, no advisory). 0.2.19 may be used
+    # from 2026-12-16 (14-day rule, R-90): update then and remove this
+    # entry.
+    { crate = "pin-project-lite@0.2.17", reason = "yanked; the only non-yanked release axum accepts is younger than 14 days until 2026-12-16" },
 ]
 
 [licenses]
