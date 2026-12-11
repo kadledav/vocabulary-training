@@ -202,7 +202,7 @@ voices, US `af_heart` and UK `bf_emma`). It needs no setup:
 3. Check `healthy` and log in. Migrations run at start; a failed start logs
    `database check failed` — then restore (§6) from the snapshot.
 
-### Audio back to the full-precision model (the release after v0.3.1)
+### Audio back to the full-precision model (v0.3.2)
 
 1. Take the new `vocabulary-tts` limits from `docker-compose.example.yml`:
    `mem_limit` and `memswap_limit: 960m` (were 640m); set both `image:`
