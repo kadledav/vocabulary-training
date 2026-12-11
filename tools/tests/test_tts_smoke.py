@@ -7,10 +7,13 @@ Run: python3 -m unittest discover -s tools/tests -v
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
@@ -40,7 +43,7 @@ class ImagePrograms(unittest.TestCase):
             ("usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.33", True, ELF),
             ("lib/ld-linux-aarch64.so.1", True, ELF),
             ("lib64/ld-linux-x86-64.so.2", True, ELF),
-            ("model/model.int8.onnx", True, b"\x08\x07\x12\x07"),
+            ("model/model.onnx", True, b"\x08\x07\x12\x07"),
             ("licenses/SOURCE.md", True, b"# Co"),
             ("etc/passwd", True, b"root"),
         ]
@@ -103,15 +106,53 @@ class Memory(unittest.TestCase):
         self.assertEqual(smoke.mib({"current": 3 << 20, "anon": 1 << 20}), "current 3 MiB, anon 1 MiB")
 
     def test_r83_limit_covers_the_measured_peak(self):
-        # docs/design/tts-spike.md, "Small memory": an anonymous peak of
-        # ~435 MiB for the worst accepted texts at every speed and ~180 MiB
-        # of file cache (the model) in one engine process (arm64; amd64 is
-        # measured by CI): the limit holds both, and the anonymous peak
-        # check keeps its margin to an OOM kill.
-        self.assertGreaterEqual(smoke.MEMORY_LIMIT_BYTES, (435 + 180) * 2**20)
-        self.assertGreaterEqual(smoke.MEMORY_LIMIT_BYTES / smoke.ANON_MARGIN, 435 * 2**20)
+        # docs/design/tts-spike.md, "Back to fp32": an anonymous peak of
+        # ~600 MiB for the worst accepted texts at every speed and ~340 MiB
+        # of file cache read for every chunk (the model and the voices) in
+        # one engine process (arm64; amd64 is measured by CI): the limit
+        # holds both for words and sentences, and the anonymous peak check
+        # keeps its margin to an OOM kill.
+        self.assertGreaterEqual(smoke.MEMORY_LIMIT_BYTES, (580 + 340) * 2**20)
+        self.assertGreaterEqual(smoke.MEMORY_LIMIT_BYTES / smoke.ANON_MARGIN, 600 * 2**20)
         self.assertGreaterEqual(smoke.ANON_MARGIN, 1.15)
-        self.assertLess(smoke.MEMORY_LIMIT_BYTES, 1280 * 2**20)
+        self.assertLess(smoke.MEMORY_LIMIT_BYTES, 1024 * 2**20)
+
+    def test_r83_refaults_count_only_when_the_model_cache_is_charged_here(self):
+        model = 325_560_556
+        self.assertTrue(smoke.cache_measured(int(model * smoke.CACHE_SHARE) + 1, model))
+        # Charged to another cgroup: the container shows (almost) no cache.
+        self.assertFalse(smoke.cache_measured(0, model))
+        self.assertFalse(smoke.cache_measured(20 * 2**20, model))
+        # The model size is unknown (the image could not be listed).
+        self.assertFalse(smoke.cache_measured(400 * 2**20, None))
+        # Far below one full re-read of the model (4 KiB pages), so a limit
+        # that squeezes the model out still fails.
+        self.assertLess(smoke.REFAULT_LIMIT * 4, model // 4096)
+
+    def test_r83_unmeasured_memory_checks_fail_in_ci_and_are_reported_elsewhere(self):
+        saved = (smoke.STRICT, list(smoke.RESULTS))
+        # No `::error` annotation from this test in CI, no output.
+        quiet = contextlib.ExitStack()
+        quiet.enter_context(mock.patch.object(smoke.gha, "error"))
+        quiet.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        try:
+            smoke.RESULTS.clear()
+            smoke.STRICT = True
+            smoke.unmeasured(["memory: a"], "cgroup not readable here")
+            smoke.STRICT = False
+            smoke.unmeasured(["memory: b"], "cgroup not readable here")
+            self.assertEqual(smoke.RESULTS[0][:2], ("memory: a", False))
+            self.assertIn("not measured", smoke.RESULTS[0][2])
+            self.assertEqual(smoke.RESULTS[1][:2], ("memory: b", None))
+            self.assertIn("NOT MEASURED", smoke.RESULTS[1][2])
+        finally:
+            quiet.close()
+            smoke.STRICT = saved[0]
+            smoke.RESULTS[:] = saved[1]
+
+    def test_r83_http_waits_as_long_as_the_service_may_take(self):
+        # The service's own request timeout is 600 s (vocab-tts http.rs).
+        self.assertGreaterEqual(smoke.HTTP_TIMEOUT, 600)
 
     def test_r83_the_smoke_test_runs_under_the_compose_limit(self):
         compose = (TOOLS.parent / "deploy" / "docker-compose.example.yml").read_text()

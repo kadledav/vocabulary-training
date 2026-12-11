@@ -57,7 +57,9 @@ export function audioStatusText(status) {
   } else if (status.storage === 'disk_low') {
     text += ' No new clips are made: the server’s disk is nearly full.';
   }
-  if (status.pending > 0) text += ' Until a clip is ready, ▶ uses the browser’s own speech.';
+  if (status.pending > 0) {
+    text += ' Until a clip is ready, ▶ plays the previous recording of that text if there is one (after an update of the audio service), otherwise the browser’s own speech.';
+  }
   return text;
 }
 

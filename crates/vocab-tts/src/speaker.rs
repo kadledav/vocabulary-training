@@ -131,8 +131,9 @@ pub const MAX_AUDIO_MS: u64 = 50_000;
 /// silence at its start and end). Measured with the int8 model (600
 /// characters of words, compounds, numbers, commas, ellipses, dashes,
 /// one-word sentences): 26–55 ms per weighted symbol and ~370 ms per chunk;
-/// the estimate is above every measured text (by 6–60 %). Whatever the
-/// estimate misses is caught while speaking.
+/// the estimate is above every measured text (by 6–60 %). The fp32 model
+/// (since 2026-12-11) makes clips within ~2 % of the int8 model's length.
+/// Whatever the estimate misses is caught while speaking.
 const ESTIMATE_MS_PER_SYMBOL: u64 = 58;
 const ESTIMATE_MS_PER_CHUNK: u64 = 400;
 

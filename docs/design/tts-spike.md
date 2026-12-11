@@ -42,13 +42,15 @@ design's choice works; three findings change details of §10 (below).
 ## Decisions
 
 - **fp32** (`model.onnx`), not int8 (changed in v0.2.1 for memory: int8,
-  see "Small memory" below): int8 is 2.4× slower on this CPU (dynamic
+  see "Small memory" below; back to fp32 on 2026-12-11 because int8 adds a
+  metallic tone, see "Back to fp32" at the end): int8 is 2.4× slower on this CPU (dynamic
   quantisation kernels) for 0.2 GB less memory; fp32 is well inside the
   design threshold. On x86 with VNNI int8 might be faster; the CI smoke
   test on amd64 shows the time per clip in the log (`synthesis_ms`), and the
   switch is a Dockerfile change (file name) only.
 - **Voices**: `af_heart` (US, default) and `bf_emma` (UK), as designed.
-- **Limits** (Compose, smoke test): memory 1280 MB without swap (peak
+- **Limits** (Compose, smoke test; 0.2.0, later lowered: see "Small
+  memory" and "Back to fp32"): memory 1280 MB without swap (peak
   0.91 GB + 40 %), 2 CPUs, 64 PIDs; request timeout 60 s (the longest text
   takes ~11 s here).
 - **MP3 encoder**: LAME 3.100 through `mp3lame-encoder` 0.2.5 /
@@ -205,6 +207,9 @@ and with every further chunk a session runs: hence the fresh session).
 
 ### Final setup
 
+(Of v0.2.1–0.3.x. Since 2026-12-11 the model is fp32 again and the limit
+960 MB; everything else here still holds: "Back to fp32" below.)
+
 int8 model, 1 thread (`cpus: 1`), chunks of ≤ 100 symbols (a pause counts
 as three; fewer for slower speech), a fresh session per chunk, an engine
 process that ends 180 s after the last request, `mem_limit` 640 MB (no
@@ -306,6 +311,9 @@ again. Measured with 50 mixed clips (15 words, 30 sentences, 5 texts of
 | 512m (after the other fixes) | 416 MiB | ≤ 181 MiB, squeezed | 512 MiB | 255 116 | 0 |
 | **640m** | 413–422 MiB | 181 MiB | 603–606 MiB | **0** | 0 |
 
+(The 640m limit was for the int8 model; with fp32 it is 960m since
+2026-12-11, "Back to fp32" below.)
+
 Keeping the model in anonymous memory instead is not possible with the
 pinned sherpa-onnx (it takes a path; it reads the file into a buffer
 itself), and one session per text instead of per chunk costs ~60 MiB more
@@ -368,3 +376,113 @@ side) and a second import of 16 clips; after the limit was restored the
 next try worked (42 s later). All 48 clips ready, none failed, no attempt
 and no crash counted on any of them.
 
+## Back to fp32 (2026-12-11)
+
+**Why.** The owner hears an unpleasant metallic noise in the clips of the
+int8 model (v0.2.1–0.3.x). Measured on clips of the released 0.3.x image:
+two steady narrow tones at 4800 Hz and 9600 Hz (24000/5, the iSTFT hop),
+14–18 dB above the neighbouring bands, through the whole clip, in both
+voices, and the voice harmonics above ~1.6 kHz smeared into noise. The
+same service with the fp32 model has neither (the tone within 0.5 dB of
+its neighbours), so post-processing and MP3 encoding are not the cause.
+Decision (owner): back to the fp32 model, `kokoro-multi-lang-v1_0`
+(`model.onnx`, 310 MiB; the int8 file is 109 MiB). The engine version
+changes with it (`kokoro-multi-lang-v1_0+sherpa-onnx-2.0.1`), so the app
+makes every clip again; the old clips play until their replacement is
+ready. Everything else of "Small memory" stays: 1 inference thread,
+chunks of at most 100 symbols (fewer for slower speech), a fresh ONNX
+Runtime session per chunk, the engine process started on demand and
+ended after `VOCAB_TTS_IDLE_SECONDS` (180), the same voices, speaker ids
+and front-end.
+
+**Acceptance.** "She was reluctant to admit that the journey had been far
+more exhausting than she had expected." from the new image, decoded and
+measured at the two tone frequencies against six neighbouring bands
+(±100–300 Hz): `af_heart` +1.6 dB at 4800 Hz, −2.2 dB at 9600 Hz;
+`bf_emma` −0.7 / −1.6 dB (the int8 clips of 0.3.x: +16.0 / +17.0 and
++14.1 / +17.8 dB). Durations within ~2 % of the int8 clips; loudness
+−16.1 LUFS.
+
+**Setup of the measurements.** The image built from this repository in
+the Podman VM (linux/arm64, Apple M5 Pro), hardened as in Compose,
+`--cpus 1`, one thread; a fresh container per row, the VM's page cache
+dropped before each; "anon" is `anon` of `memory.stat` sampled every
+0.1 s, `memory.peak` the cgroup's, refaults `workingset_refault_file`.
+Texts: those of `tools/tts-smoke.py` and
+`crates/vocab-tts/tests/engine_limits.rs` (all synthetic). amd64 is not
+measured here (the CI smoke test prints its numbers).
+
+| Container memory (cgroup), limit 1280m unless noted | int8 (0.3.x) | fp32 |
+|---|---|---|
+| Idle after the start self-test, and 180 s after the last clip (anon) | ≤ 2 MiB | 1–2 MiB |
+| `memory.peak` of the start self-test (both voices) | 274 MiB | ~900 MiB (anon + the files read) |
+| Anon peak: a word | — | 515 MiB |
+| Anon peak: sentences of 9–17 words | 332–396 MiB | 529–576 MiB |
+| Anon peak / `memory.peak`: the 598-character text | — | 578–604 / 989 MiB |
+| Anon peak / `memory.peak`: half of it at speed 0.5 | — | 580–605 / 990 MiB |
+| Anon peak: worst accepted texts at speed 1.0 (compounds up to 600 characters, a 15-digit number, a spelled 64-letter word; the others 422) | ≤ 418 MiB | ≤ 588 MiB |
+| Anon peak: the same at speed 0.5 (a 15-digit number, a spelled 64-letter word; the others 422) | ≤ 432 MiB | ≤ 607 MiB |
+| File cache while speaking (model, voices, lexicons, CMUdict) | 181 MiB | 383 MiB (the model and voices, ~340 MiB, read for every chunk) |
+| OOM kills, engine crashes (every run, every limit below) | 0 | 0 |
+
+The fp32 engine holds about 180 MiB more anonymous memory than int8 while
+it works (owner's earlier measurement, 1280m: 395 vs 593 MiB for a
+sentence and a 309-character text); idle nothing changes. In the
+container the file cache of the model is charged to whoever read it
+first: after a fresh start `memory.current` stays at ~370–385 MiB of
+reclaimable page cache while anon is 1–2 MiB.
+
+**The limit.** Anon plus the files read for every chunk (~340 MiB) is
+~920 MiB for words and sentences and ~950 MiB for the worst texts. Runs
+of 24 words and sentences ("normal") and of 59 requests (those, the
+598-character text, every worst text at both speeds, then the words and
+sentences again; "all"):
+
+| Limit | anon peak | `memory.peak` | file pages read again: normal / all | OOM kills |
+|---|---|---|---|---|
+| 640m (the int8 limit) | 576 / 605 MiB | 640 MiB | 2 035 045 / 4 105 169 | 0 |
+| 900m | 576 / 598 MiB | 900 MiB (limit hit 917 / 3541 times) | 61 080 / 230 006 | 0 |
+| **960m** | 576 / 600–607 MiB | 960 MiB | **0** / 1 799–2 978 | 0 |
+| 1024m | 578 / 603 MiB | 964 / 989 MiB | 0 / 0 | 0 |
+
+At 640m nothing is killed either, but the model is read from disk again
+for every chunk (~85 000 pages, the whole model, per clip). At 900m the
+cache of the model is squeezed by every clip: words and sentences alone
+read ~10 MiB of it again per clip, the mixed run ~900 MiB in all. At
+**960m** words and sentences read nothing again; the worst accepted texts
+squeeze the cache a little at their peak: up to ~12 MiB (2 978 pages) in
+the mixed run here, and in seven runs of `tools/tts-smoke.py` (its own
+requests: a word, sentences, the 600-character text, half of it at speed
+0.5, every worst text at both speeds) 494–3 331 pages (≤ 13 MiB); an
+independent review measured up to 7 952 pages (31 MiB) for a run of worst
+texts and 6 227 with concurrent requests. Nothing is killed at any of
+these limits. The anonymous peak (607 MiB) has a margin of 58 % to 960m,
+more than the 15 % the smoke test requires. So the limit is 960m
+(Compose example, smoke test). The real RAM the service holds is still
+its anonymous memory: ≤ ~600 MiB while it works (int8: ≤ ~430), a few MiB
+idle; the file cache is dropped by the kernel when the host needs the
+memory. The image is 437 MB (linux/arm64; 226 MB with int8).
+
+**The smoke test's cache check.** The model's page cache is charged to
+the cgroup that reads it first. In the smoke test the containers before
+the API checks read it, so the API container showed `file 0 MiB` and its
+refault check passed without measuring anything (also in the first run
+against this image, "refaults 0"). Now the tool drops the page cache
+before the API container (root or `sudo -n` on Linux; inside the Podman
+machine) and checks that the sampled file cache reaches 90 % of the
+model file; in CI (`CI=true`) a memory check that cannot be measured
+fails. Its refault limit is 12 000 pages (~47 MiB): 3.6 times the highest
+of the seven runs above, a sixth of one full re-read of the model. Each of
+those runs (CI=true, 960m): every check passed, anon peak 596–607 MiB,
+file cache peak 383 MiB, `oom_kill` 0, about 2.5–3 minutes for the whole
+tool.
+
+| Time, one thread, `--cpus 1` | int8 (0.3.x) | fp32 |
+|---|---|---|
+| Word | 0.9–1.0 s | 1.2–1.4 s (1.7 s for the first after the start) |
+| Sentence (9–13 words) | 2.2–2.7 s | 2.5–3.0 s (once 3.5 s) |
+| Sentence (17 words, 5 s of audio) | — | 3.4–4.0 s |
+| The 598-character text (31 s of audio) | 19.8–19.9 s | 23.3 s |
+| Half of it at speed 0.5 (34 s of audio) | — | 29.0 s |
+| Worst accepted text (600 characters of compounds, 34 s of audio) | 23 s | 27.5 s |
+| A spelled 64-letter word at speed 0.5 (29 s of audio) | — | 23.2 s |

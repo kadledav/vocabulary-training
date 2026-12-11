@@ -46,6 +46,9 @@ test('R-40 Settings says how far the audio is and what is approximate', () => {
   const text = audioStatusText({ enabled: true, connected: true, voice: 'us', ready: 40, pending: 12, failed: 1, approximate: 2 });
   assert.match(text, /40 clips ready, 12 being made, 1 failed\./);
   assert.match(text, /2 have an approximate pronunciation/);
+  // While clips are (re)made: the previous recording plays if there is one.
+  assert.match(text, /Until a clip is ready, ▶ plays the previous recording of that text if there is one .*otherwise the browser’s own speech\./);
+  assert.doesNotMatch(audioStatusText({ enabled: true, connected: true, voice: 'us', ready: 5, pending: 0, failed: 0, approximate: 0 }), /Until a clip is ready/);
   assert.match(audioStatusText(null), /could not be loaded/);
   const counts = { enabled: true, connected: true, voice: 'us', ready: 3, pending: 2, failed: 0, approximate: 0 };
   assert.doesNotMatch(audioStatusText({ ...counts, storage: 'ok' }), /No new clips/);

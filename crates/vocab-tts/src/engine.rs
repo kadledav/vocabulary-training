@@ -28,18 +28,18 @@ use crate::postprocess::Pcm;
 use crate::speech::{Speed, Voice};
 
 /// File names in the model directory (the Dockerfile copies them there).
-/// The int8 model: a third of the fp32 model's memory, same voices, about
-/// 2.4 times slower (docs/design/tts-spike.md, "Small memory").
-const MODEL: &str = "model.int8.onnx";
+/// The full-precision (fp32) model. The int8 model (v0.2.1-0.3.x) needed
+/// less memory but added a steady metallic tone at 4.8 and 9.6 kHz
+/// (docs/design/tts-spike.md, "Back to fp32").
+const MODEL: &str = "model.onnx";
 const VOICES: &str = "voices.bin";
 const SYMBOLS: &str = "tokens.txt";
-/// Voices of `kokoro-int8-multi-lang-v1_0` (its `speaker_names` metadata,
-/// the same as the fp32 model's).
+/// Voices of `kokoro-multi-lang-v1_0` (its `speaker_names` metadata).
 const SPEAKERS: usize = 54;
-/// Identifies engine, model (with its variant: int8, not fp32) and voices
+/// Identifies engine, model (with its variant: fp32, not int8) and voices
 /// in clip keys of the app: a change here makes the app generate its clips
 /// again.
-pub const ENGINE_VERSION: &str = "kokoro-int8-multi-lang-v1_0+sherpa-onnx-2.0.1";
+pub const ENGINE_VERSION: &str = "kokoro-multi-lang-v1_0+sherpa-onnx-2.0.1";
 
 /// Set when nobody waits for the audio any more (the request timed out or
 /// the client went away), or when the service stops: work that has not
@@ -95,7 +95,7 @@ pub enum EngineError {
     Missing(PathBuf),
     #[error("sherpa-onnx could not load the Kokoro model from {} (see the lines above from sherpa-onnx)", .0.display())]
     Load(PathBuf),
-    #[error("the model has {found} voices, expected {SPEAKERS} (kokoro-int8-multi-lang-v1_0)")]
+    #[error("the model has {found} voices, expected {SPEAKERS} (kokoro-multi-lang-v1_0)")]
     WrongModel { found: i32 },
     #[error("the engine produced no audio")]
     NoAudio,

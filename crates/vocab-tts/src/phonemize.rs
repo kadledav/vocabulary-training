@@ -44,12 +44,13 @@ const FALLBACK: &str = "cmudict.dict";
 pub const FRONTEND_VERSION: &str = "g2p-5";
 /// Phoneme symbols per chunk the engine synthesises in one pass (Kokoro's
 /// context is 510). The engine's memory grows with the chunk length and
-/// with every new chunk shape (int8 model, one fresh engine process, the
-/// worst accepted text of 150-symbol chunks: +380 MiB over the loaded
-/// model, of 100-symbol chunks +210 MiB, of 75 +170 MiB), so chunks stay
-/// short. 100 symbols: a sentence of up to ~17 words is one chunk, a longer
-/// one is cut at its last pause (comma, semicolon, …) before the limit, or
-/// else between two words ([`Chunks`]). The limit is for the normal speed:
+/// with every new chunk shape (measured with the int8 model of
+/// v0.2.1–0.3.x, one fresh engine process, the worst accepted text of
+/// 150-symbol chunks: +380 MiB over the loaded model, of 100-symbol chunks
+/// +210 MiB, of 75 +170 MiB), so chunks stay short. 100 symbols: a
+/// sentence of up to ~17 words is one chunk, a longer one is cut at its
+/// last pause (comma, semicolon, …) before the limit, or else between two
+/// words ([`Chunks`]). The limit is for the normal speed:
 /// slower speech makes more audio, and so more memory, per symbol, so the
 /// chunks are shorter by the same factor ([`Speed::stretch`]).
 pub const MAX_CHUNK_SYMBOLS: usize = 100;

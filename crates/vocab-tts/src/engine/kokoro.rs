@@ -29,13 +29,14 @@ fn speaker_id(voice: Voice) -> i32 {
 /// A session keeps the working memory of the chunks it has run in an arena
 /// that only grows (by doubling regions, and fragmenting with every new
 /// shape; sherpa-onnx offers no session options against that). Measured
-/// with the int8 model: a 600-character text of sentence-long chunks peaked
-/// 130 MiB above one such sentence, and creating the session anew for a
-/// chunk only when it was longer than any before did not help. So every
-/// chunk gets a fresh session, dropped right after it: the memory is that
-/// of the model and one chunk, also between clips. Creating a session (the
-/// model load) takes about 0.35 s on a fast core: a word takes ~50 % longer,
-/// a sentence ~15 %.
+/// with the int8 model of v0.2.1–0.3.x: a 600-character text of
+/// sentence-long chunks peaked 130 MiB above one such sentence, and
+/// creating the session anew for a chunk only when it was longer than any
+/// before did not help. So every chunk gets a fresh session, dropped right
+/// after it: the memory is that of the model and one chunk, also between
+/// clips (docs/design/tts-spike.md, "Small memory" and "Back to fp32").
+/// Creating a session (the model load) takes a few tenths of a second on a
+/// fast core, which a word or a sentence of one chunk pays once.
 pub struct Kokoro {
     config: OfflineTtsConfig,
     /// The session of the load check, used for the first chunk.

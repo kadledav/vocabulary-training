@@ -95,7 +95,7 @@ async fn r42_voices_are_listed() {
         serde_json::json!({ "voices": [
             { "id": "af_heart", "accent": "en-US", "default": true },
             { "id": "bf_emma", "accent": "en-GB", "default": false },
-        ], "frontend": vocab_tts::phonemize::FRONTEND_VERSION, "engine": "kokoro-int8-multi-lang-v1_0+sherpa-onnx-2.0.1+audio-2"})
+        ], "frontend": vocab_tts::phonemize::FRONTEND_VERSION, "engine": "kokoro-multi-lang-v1_0+sherpa-onnx-2.0.1+audio-2"})
     );
 }
 

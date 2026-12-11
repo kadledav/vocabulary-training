@@ -42,10 +42,15 @@ Checks:
   MEMORY_LIMIT; the kernel's `memory.events` must show no OOM kill (the
   engine process is a child: Docker's `OOMKilled` stays false when only it
   dies); the model's file cache must stay in memory (`memory.stat`
-  `workingset_refault_file`: at most REFAULT_LIMIT pages read again). The
-  cgroup numbers (current, peak, anon, file, refaults) are printed at each
-  step; where the cgroup cannot be read (not Linux, not Docker or Podman)
-  the memory checks are skipped, not failed;
+  `workingset_refault_file`: at most REFAULT_LIMIT pages read again). That
+  is only measured when the model's page cache is charged to this
+  container, so the page cache is dropped before it starts (root or
+  `sudo -n` on Linux; inside the Podman machine) and the sampled file cache
+  must reach CACHE_SHARE of the model file. The cgroup numbers (current,
+  peak, anon, file, refaults) are printed at each step. A memory check that
+  cannot be measured (cgroup not readable, e.g. Docker Desktop; cache
+  charged elsewhere) fails in CI (CI=true) and is reported as not measured
+  elsewhere;
 * stopping (`docker stop`) during the start self-test and during a
   synthesis ends the container within STOP_LIMIT seconds with exit code 0,
   and the request in progress is answered `503 shutting_down`.
@@ -78,17 +83,31 @@ UID = "65532"
 PORT = "8090"
 SECURITY = ["--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{UID}:{UID}"]
 # The Compose limits (deploy/docker-compose.example.yml; measured peak and
-# margin in docs/design/tts-spike.md, "Small memory").
-MEMORY_LIMIT = "640m"
-MEMORY_LIMIT_BYTES = 640 * 1024 * 1024
+# margin in docs/design/tts-spike.md, "Back to fp32").
+MEMORY_LIMIT = "960m"
+MEMORY_LIMIT_BYTES = 960 * 1024 * 1024
 # The sampled anonymous memory must stay this far under the limit (the
 # kernel kills the engine process when anonymous memory and the file cache
 # it cannot drop reach the limit).
 ANON_MARGIN = 1.15
-# Pages of files read again after the kernel dropped them from the cache:
-# the model is 114 MB (~28 000 pages) and is read for every chunk, so this
-# is far below one full re-read during the whole run.
-REFAULT_LIMIT = 4000
+# Pages of files read again after the kernel dropped them from the cache,
+# during all requests of this test. Measured with the cache charged to the
+# container, 960m, arm64 (docs/design/tts-spike.md, "Back to fp32"): 494 to
+# 3 331 in seven runs (the worst texts squeeze the cache a little at their
+# peak). The limit is 3.6 times the highest (~47 MiB) and still a sixth of
+# one full re-read of the model (~79 500 pages); a limit that squeezes the
+# model out reads it for every chunk (640m: 2 million pages for 24 words
+# and sentences), so that still fails clearly.
+REFAULT_LIMIT = 12_000
+# The refault check only means something if the model's page cache is
+# charged to the container under test: the sampled file cache must reach
+# this share of the model file's size (it is read for every chunk).
+CACHE_SHARE = 0.9
+MODEL_FILE = "model.onnx"
+# In CI (GitHub Actions sets CI=true) a memory check that could not be
+# measured fails; elsewhere (e.g. Docker Desktop, whose cgroups cannot be
+# read) it is reported as not measured.
+STRICT = os.environ.get("CI") == "true"
 # `docker stop` must end the container this fast (the Compose grace period
 # is longer).
 STOP_LIMIT = 10
@@ -100,6 +119,9 @@ IDLE_SECONDS = 5
 # alone (a few MiB).
 IDLE_ANON_LIMIT = 48 * 1024 * 1024
 LOG_TAIL = 30
+# Per HTTP request: the service gives up on a synthesis after 600 s
+# (crates/vocab-tts/src/http.rs, REQUEST_TIMEOUT); the app waits 630 s.
+HTTP_TIMEOUT = 630
 TARGET_LUFS = -16.0
 # Synthetic texts; a distinctive word to look for in the logs.
 SENTENCE = "The purple lighthouse hums quietly above the sleeping harbour."
@@ -142,11 +164,13 @@ ALLOWED_EXECUTABLE = "vocab-tts"
 # libssl, …) and its dynamic loader: ELF, but not programs one can run.
 SHARED_LIBRARY = re.compile(r"^(?:usr/)?lib(?:64)?/(?:[^/]+/)*(?:[^/]*\.so(?:\.[0-9.]+)?|ld-linux[^/]*)$")
 ELF_MAGIC = b"\x7fELF"
-MODEL_FILES = ["model.int8.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt", "lexicon-gb-en.txt", "cmudict.dict"]
+MODEL_FILES = [MODEL_FILE, "voices.bin", "tokens.txt", "lexicon-us-en.txt", "lexicon-gb-en.txt", "cmudict.dict"]
 LICENSE_FILES = ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "SOURCE.md", "cmudict-LICENSE.txt",
                  "onnxruntime-ThirdPartyNotices.txt"]
 
 RESULTS: list[tuple[str, bool | None, str]] = []
+# Size of the model file in the image (from the filesystem listing).
+MODEL_BYTES: dict[str, int] = {}
 
 
 class SmokeFailure(Exception):
@@ -178,6 +202,16 @@ def skip(messages: list[str], reason: str) -> None:
     for message in messages:
         RESULTS.append((message, None, f"skipped: {reason}"))
         print(f"skipped: {message} ({reason})")
+
+
+def unmeasured(messages: list[str], reason: str) -> None:
+    """Memory checks that could not be measured: failures in CI (STRICT),
+    reported as not measured elsewhere."""
+    if STRICT:
+        for message in messages:
+            check(False, message, f"not measured: {reason}")
+    else:
+        skip(messages, f"NOT MEASURED: {reason}")
 
 
 def guarded(section: str, action) -> bool:
@@ -293,6 +327,12 @@ def cgroup_numbers(current: str, peak: str | None, stat: str, events: str | None
     return numbers
 
 
+def cache_measured(max_file: int, model_bytes: int | None) -> bool:
+    """Whether the sampled file cache shows the model charged to the
+    container (at least CACHE_SHARE of the model file's size)."""
+    return model_bytes is not None and model_bytes > 0 and max_file >= CACHE_SHARE * model_bytes
+
+
 def mib(numbers: dict[str, int]) -> str:
     return ", ".join(f"{key} {value}" if key in ("refaults", "oom_kill") else f"{key} {value / 2**20:.0f} MiB"
                      for key, value in numbers.items())
@@ -307,7 +347,7 @@ def http(method: str, url: str, body: bytes | None = None,
          headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], bytes]:
     request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     try:
-        with OPENER.open(request, timeout=120) as response:
+        with OPENER.open(request, timeout=HTTP_TIMEOUT) as response:
             return response.status, {k.lower(): v for k, v in response.headers.items()}, response.read()
     except urllib.error.HTTPError as err:
         return err.code, {k.lower(): v for k, v in err.headers.items()}, err.read()
@@ -374,6 +414,27 @@ def read_cgroup(container: str) -> dict[str, int] | None:
     return None
 
 
+DROP_CACHES = "sync && echo 3 > /proc/sys/vm/drop_caches"
+
+
+def drop_page_cache() -> str:
+    """Empty the kernel's page cache (Linux: as root or with `sudo -n`; for
+    Podman on a Mac: inside the Podman machine), so that the model's cache
+    is charged to the container started next, which reads it first.
+    Returns what was done, or why not."""
+    if sys.platform == "linux":
+        command = ["sh", "-c", DROP_CACHES] if os.geteuid() == 0 else ["sudo", "-n", "sh", "-c", DROP_CACHES]
+    elif engine() == "podman":
+        command = ["docker", "machine", "ssh", f"sudo -n sh -c '{DROP_CACHES}'"]
+    else:
+        return "not possible here (no Linux kernel to reach)"
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return f"failed: {err}"
+    return "dropped" if result.returncode == 0 else f"failed: {one_line(result.stderr + result.stdout)[:200]}"
+
+
 def engine_state(base: str) -> str:
     """`engine` of /healthz: "running" or "stopped" (or what went wrong)."""
     try:
@@ -391,7 +452,7 @@ def memory_check(name: str, when: str, idle: bool) -> None:
         print(f"memory {when}: cgroup not readable here; docker stats: "
               f"{docker('stats', '--no-stream', '--format', '{{.MemUsage}}', name, check=False).stdout.strip()}")
         if idle:
-            skip([f"memory {when}: anonymous memory under {IDLE_ANON_LIMIT >> 20} MiB"], "cgroup not readable here")
+            unmeasured([f"memory {when}: anonymous memory under {IDLE_ANON_LIMIT >> 20} MiB"], "cgroup not readable here")
         return
     print(f"memory {when}: {mib(numbers)}")
     if idle:
@@ -461,6 +522,8 @@ def static_checks(image: str) -> None:
         present = image_programs(entries)
         check(not present, "no shell, package manager or other program in the filesystem", f"found: {present}")
         model = [members.get(f"model/{f}") for f in MODEL_FILES]
+        if model[0] is not None:
+            MODEL_BYTES[MODEL_FILE] = model[0].size
         check(all(m is not None and m.isreg() and m.uid == 0 and m.mode & 0o222 == 0 for m in model),
               "the model files are in the image, root-owned and read-only",
               repr([(f, m and oct(m.mode), m and m.uid) for f, m in zip(MODEL_FILES, model)]))
@@ -506,6 +569,10 @@ def offline_checks(image: str, name: str) -> None:
 
 
 def api_checks(image: str, name: str) -> None:
+    # The containers before this one read the model: their page cache would
+    # be charged to them, and this container's cache numbers would show
+    # nothing.
+    print(f"page cache before the API container: {drop_page_cache()}", flush=True)
     started = guarded("api container", lambda: docker(
         "run", "-d", "--pull=never", "--name", name, "-p", f"127.0.0.1::{PORT}", *SECURITY, *LIMITS,
         "-e", f"VOCAB_TTS_IDLE_SECONDS={IDLE_SECONDS}", image))
@@ -629,10 +696,11 @@ def peak_checks(name: str, sampler: MemorySampler, at_start: dict[str, int]) -> 
     OOM kills, file pages read again."""
     names = [f"memory: anonymous peak at most 1/{ANON_MARGIN:g} of {MEMORY_LIMIT}",
              "memory: no OOM kill (memory.events oom_kill)",
+             "memory: the model's file cache is charged to this container (the refaults are measured)",
              f"memory: the model stays in the file cache (at most {REFAULT_LIMIT} pages read again)"]
     numbers = read_cgroup(name)
     if numbers is None or sampler.samples == 0:
-        skip(names, "cgroup not readable here")
+        unmeasured(names, "cgroup not readable here")
         return
     print(f"memory while speaking: {sampler.samples} samples, anon peak {sampler.max_anon / 2**20:.0f} MiB, "
           f"file cache peak {sampler.max_file / 2**20:.0f} MiB, memory.peak "
@@ -642,12 +710,24 @@ def peak_checks(name: str, sampler: MemorySampler, at_start: dict[str, int]) -> 
     if "oom_kill" in numbers:
         check(numbers["oom_kill"] == 0, names[1], f"oom_kill {numbers['oom_kill']}")
     else:
-        skip(names[1:2], "memory.events not readable here")
+        unmeasured(names[1:2], "memory.events not readable here")
+    model_bytes = MODEL_BYTES.get(MODEL_FILE)
+    if not cache_measured(sampler.max_file, model_bytes):
+        reason = (f"file cache peak {sampler.max_file / 2**20:.0f} MiB, model "
+                  f"{(model_bytes or 0) / 2**20:.0f} MiB: the model's page cache is charged to another cgroup "
+                  "(something read it before this container), so refaults cannot be measured. The tool drops "
+                  "the page cache before the API container; that needs root or passwordless `sudo -n` on "
+                  "Linux (Podman: inside the machine)")
+        unmeasured(names[2:3], reason)
+        skip(names[3:], "the model's file cache is not charged to this container")
+        return
+    check(True, names[2], f"file cache peak {sampler.max_file / 2**20:.0f} MiB")
     if "refaults" in numbers and "refaults" in at_start:
         refaults = numbers["refaults"] - at_start["refaults"]
-        check(refaults <= REFAULT_LIMIT, names[2], f"{refaults} pages read again")
+        print(f"memory: {refaults} file pages read again while speaking (limit {REFAULT_LIMIT})")
+        check(refaults <= REFAULT_LIMIT, names[3], f"{refaults} pages read again")
     else:
-        skip(names[2:], "workingset_refault_file not readable here")
+        unmeasured(names[3:], "workingset_refault_file not readable here")
 
 
 def stop_checks(image: str, name: str) -> None:

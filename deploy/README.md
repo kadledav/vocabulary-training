@@ -124,8 +124,9 @@ The second service turns headwords and sentences into MP3 clips (Kokoro
 voices, US `af_heart` and UK `bf_emma`). It needs no setup:
 
 - `image:` from the same release notes,
-  `ghcr.io/kadledav/vocabulary-training-tts:X.Y.Z@sha256:…` (≈ 0.25 GB: the
-  int8 model is inside; the image has no shell and runs read-only).
+  `ghcr.io/kadledav/vocabulary-training-tts:X.Y.Z@sha256:…` (≈ 0.45 GB: the
+  full-precision model is inside; the image has no shell and runs
+  read-only).
 - It is only on the network `vocab-internal` (`internal: true`, created by
   the stack): no published port, no Traefik router, no route to the LAN or
   the internet; only the app can reach it, as `http://vocabulary-tts:8090`
@@ -137,18 +138,20 @@ voices, US `af_heart` and UK `bf_emma`). It needs no setup:
   IP address — and refuses to start with anything else.
 - Memory: the model is loaded only while clips are being made, in an
   engine process that ends `VOCAB_TTS_IDLE_SECONDS` (default 180) after the
-  last clip; then the container is back at a few MiB. While it works, two
-  kinds of memory count against its limit: its own (anonymous) memory,
-  about 350 MiB for words and sentences and at most about 435 MiB for the
-  longest and worst texts the service accepts, at any speed; and about
-  180 MiB of file cache — the model, which is read again for every chunk of
-  text. The file cache is not RAM the service holds: the kernel drops it
-  when the host needs the memory (the next chunk then reads the model from
-  disk). Measured with the container's cgroup numbers,
-  docs/design/tts-spike.md, "Small memory". `GET /healthz` says
-  `"engine": "running"` or `"stopped"`.
-- Limits: 640 MB memory without swap (a cap that fits both, not a
-  reservation), 1 CPU, 64 PIDs. Texts that would need more audio (more
+  last clip; then the container's own memory is back at a few MiB. While
+  it works, two kinds of memory count against its limit: its own
+  (anonymous) memory, about 515–580 MiB for words and sentences and at most
+  about 600 MiB for the longest and worst texts the service accepts, at any
+  speed; and about 340 MiB of file cache — the model and the voices, which
+  are read again for every chunk of text. The file cache is not RAM the
+  service holds: the kernel drops it when the host needs the memory (the
+  next chunk then reads the model from disk). Measured with the container's
+  cgroup numbers, docs/design/tts-spike.md, "Back to fp32". `GET /healthz`
+  says `"engine": "running"` or `"stopped"`.
+- Limits: 960 MB memory without swap (a cap, not a reservation: words and
+  sentences read nothing from disk again; the worst accepted texts re-read
+  at most a few tens of MiB of the model; nothing is killed), 1 CPU,
+  64 PIDs. Texts that would need more audio (more
   than 50 s, or much slower speech than the app asks for) are refused
   before the engine starts. If a text ever needs more memory anyway, the
   kernel stops only the engine process: that clip fails (after three tries,
@@ -180,11 +183,11 @@ voices, US `af_heart` and UK `bf_emma`). It needs no setup:
   clips while less than about 257 MiB is free on the dataset (the database
   needs room too); in both cases its log says so once and Settings → Audio
   shows why no new clips are made.
-- Time: the small (int8) model on one thread is slow but fine for clips
-  made once in the background: on an arm64 laptop core about 2.2–2.7 s per
-  sentence and 1 s per word (300 clips: ~10 minutes), about twice that at
-  half a CPU; a NAS core may be several times slower (300 clips: perhaps
-  30–60 minutes). The first clip after an idle time also loads the
+- Time: the model on one thread is slow but fine for clips made once in
+  the background: on an arm64 laptop core about 2.5–4 s per sentence and
+  1.2–1.4 s per word (300 clips: ~12 minutes), about twice that at half a
+  CPU; a NAS core may be several times slower (300 clips: perhaps
+  35–70 minutes). The first clip after an idle time also loads the
   lexicons (about 0.5 s on the laptop). A request may take up to 10 minutes
   before it counts as failed.
 - Licences: the image is MIT/Apache-2.0/BSD with LGPL LAME (see
@@ -198,6 +201,26 @@ voices, US `af_heart` and UK `bf_emma`). It needs no setup:
    redeploy.
 3. Check `healthy` and log in. Migrations run at start; a failed start logs
    `database check failed` — then restore (§6) from the snapshot.
+
+### Audio back to the full-precision model (the release after v0.3.1)
+
+1. Take the new `vocabulary-tts` limits from `docker-compose.example.yml`:
+   `mem_limit` and `memswap_limit: 960m` (were 640m); set both `image:`
+   lines from the release notes; redeploy. No migration. Left at 640m no
+   clip fails, but the model no longer fits in the file cache next to the
+   engine, so it is read from disk again for every chunk of text (about
+   330 MB per clip): slow, and hard on the disk.
+2. The service uses the full-precision (fp32) model again: the small
+   (int8) model of v0.2.1–0.3.x added a faint metallic tone to every clip.
+   The app makes the clips again, in the background: those of the voice
+   chosen in Settings now, those of the other voice only when it is
+   chosen. The old clips play until their replacement is ready, then they
+   are deleted. While this runs, Settings → Audio counts only the new
+   clips ("0 clips ready, N being made" at first) and says that ▶ plays
+   the previous recording until a clip is ready. While clips are made the
+   audio container holds about 200 MiB more than before (up to ~600 MiB of
+   its own memory, plus the model in the file cache); idle it is back at
+   a few MiB of its own memory.
 
 ### v0.2.0 → v0.2.1 (smaller audio service)
 

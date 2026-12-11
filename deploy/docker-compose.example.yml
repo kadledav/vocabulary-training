@@ -88,15 +88,17 @@ services:
       # the last clip.
       - VOCAB_TTS_IDLE_SECONDS=180
       - VOCAB_TTS_LOG_LEVEL=info
-    # A cap, not a reservation. While clips are made: at most ~435 MiB of
-    # anonymous memory (the worst texts the service accepts; a sentence
-    # ~350 MiB; idle a few MiB) plus ~180 MiB of file cache (the model is
-    # read for every chunk; the kernel can drop it when the host needs the
-    # RAM). The limit keeps both, so the model is not read from disk again
-    # and again; docs/design/tts-spike.md, "Small memory". Above the limit
-    # only that clip fails, the service stays.
-    mem_limit: 640m
-    memswap_limit: 640m
+    # A cap, not a reservation. While clips are made: at most ~600 MiB of
+    # anonymous memory (the worst texts the service accepts; a word or a
+    # sentence 515-580 MiB; idle a few MiB) plus ~340 MiB of file cache
+    # (the model and voices are read for every chunk; the kernel can drop
+    # it when the host needs the RAM). The limit keeps both for words and
+    # sentences (nothing is read again); the worst texts the service
+    # accepts re-read a few tens of MiB of the model at most, and nothing
+    # is killed; docs/design/tts-spike.md, "Back to fp32". Should a text
+    # ever exceed the limit, only that clip fails, the service stays.
+    mem_limit: 960m
+    memswap_limit: 960m
     cpus: 1.0
     pids_limit: 64
     # On stop it kills its engine process, answers the clip in progress

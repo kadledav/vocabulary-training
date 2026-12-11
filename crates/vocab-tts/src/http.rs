@@ -61,8 +61,8 @@ const VOICES_PATH: &str = "/v1/voices";
 /// A 600-character text is at most 2400 bytes of UTF-8 (JSON escapes of
 /// control characters cannot occur in a valid text).
 const BODY_BYTES: usize = 4 * 1024;
-/// The longest accepted text takes about 25 s at one thread of a fast CPU
-/// (int8 model), and a NAS CPU limited to half a core may need ten times
+/// The longest accepted text takes about 30 s at one thread of a fast CPU
+/// (fp32 model), and a NAS CPU limited to half a core may need ten times
 /// that, plus loading the model: slow but working synthesis must finish.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 /// Open requests get this long to finish when the service stops.
